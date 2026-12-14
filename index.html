@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Literature Review RAG</title>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+  <style>
+    :root {
+      --bg: #f8fafc; --surface: #ffffff; --border: #e2e8f0;
+      --text: #0f172a; --muted: #64748b; --accent: #2563eb;
+      --accent-hover: #1d4ed8; --chip-bg: #eff6ff; --chip-text: #1e40af;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh;
+    }
+    header {
+      background: var(--surface); border-bottom: 1px solid var(--border);
+      padding: 12px 20px 10px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .header-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    .brand a { font-size: 12px; color: var(--muted); text-decoration: none; }
+    .brand a:hover { color: var(--accent); text-decoration: underline; }
+    .header-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .key-input {
+      border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
+      font-size: 12px; width: 210px; outline: none;
+    }
+    .key-input:focus { border-color: var(--accent); }
+    .action-btn {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 11px; font-size: 12.5px; font-weight: 500; color: var(--text); cursor: pointer;
+    }
+    .action-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+    .action-btn.primary { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+    .action-btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: #ffffff; }
+    .action-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .papers-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+    .filter-link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 11.5px; padding: 0 3px; }
+    .filter-link:hover { text-decoration: underline; }
+    .paper-pill {
+      display: inline-flex; align-items: center; gap: 5px; background: #f1f5f9; color: #475569;
+      border: 1px solid var(--border); border-radius: 999px; padding: 3px 9px; font-size: 11.5px;
+    }
+    .paper-pill.selected { background: var(--chip-bg); color: var(--chip-text); border-color: #bfdbfe; }
+    .paper-pill label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+    .paper-pill input { margin: 0; cursor: pointer; }
+    .paper-pill .pill-icon {
+      background: none; border: none; color: inherit; text-decoration: none;
+      opacity: 0.7; font-size: 11px; padding: 0 2px; cursor: pointer;
+    }
+    .paper-pill .pill-icon:hover { opacity: 1; }
+    .status-banner {
+      display: none; background: #eff6ff; border-bottom: 1px solid #bfdbfe;
+      color: #1e40af; font-size: 12.5px; padding: 8px 20px;
+    }
+    .status-banner.error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+    main {
+      flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column;
+      gap: 16px; max-width: 940px; width: 100%; margin: 0 auto;
+    }
+    .empty-state { margin: auto 0; text-align: center; color: var(--muted); }
+    .empty-state h2 { color: var(--text); font-size: 20px; margin-bottom: 6px; }
+    .suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+    .suggestion-btn {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 12px; font-size: 13px; color: var(--text); cursor: pointer;
+    }
+    .suggestion-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .msg { padding: 14px 16px; border-radius: 12px; line-height: 1.6; font-size: 14px; }
+    .msg.user { align-self: flex-end; background: var(--accent); color: #ffffff; max-width: 80%; white-space: pre-wrap; }
+    .msg.assistant { align-self: stretch; background: var(--surface); border: 1px solid var(--border); }
+    .msg.error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+    .rewritten-note { font-size: 11.5px; color: var(--muted); margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px dashed var(--border); }
+    .md h1, .md h2, .md h3 { margin: 12px 0 6px; line-height: 1.3; }
+    .md p { margin: 8px 0; }
+    .md ul, .md ol { margin: 6px 0; padding-left: 20px; }
+    .md table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 13px; display: block; overflow-x: auto; }
+    .md th, .md td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+    .md th { background: #f8fafc; font-weight: 600; }
+    .md code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; font-size: 12.5px; }
+    .cite-link { color: var(--chip-text); background: var(--chip-bg); padding: 1px 5px; border-radius: 4px; text-decoration: none; font-size: 12.5px; font-weight: 500; }
+    .cite-link:hover { text-decoration: underline; }
+    .msg-footer { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .sources { display: flex; flex-wrap: wrap; gap: 6px; }
+    .source-chip { background: var(--chip-bg); color: var(--chip-text); border-radius: 6px; padding: 3px 8px; font-size: 12px; text-decoration: none; }
+    .source-chip:hover { background: #dbeafe; }
+    .copy-group { display: flex; gap: 6px; }
+    .copy-btn { background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 12px; color: var(--muted); cursor: pointer; }
+    .copy-btn:hover { color: var(--text); border-color: #94a3b8; }
+    footer { background: var(--surface); border-top: 1px solid var(--border); padding: 12px 20px; }
+    .composer { max-width: 940px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 12.5px; color: var(--muted); }
+    .controls label { display: inline-flex; align-items: center; gap: 5px; }
+    .controls input[type="number"], .controls input[type="text"] { border: 1px solid var(--border); border-radius: 6px; padding: 3px 7px; font-size: 12.5px; color: var(--text); }
+    .controls input[type="number"] { width: 58px; }
+    .controls input[type="text"] { width: 130px; }
+    .input-row { display: flex; gap: 8px; align-items: flex-end; }
+    textarea {
+      flex: 1; resize: none; border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; font-family: inherit; font-size: 14px; min-height: 44px; max-height: 160px; outline: none;
+    }
+    textarea:focus { border-color: var(--accent); }
+    button.send-btn { background: var(--accent); color: #ffffff; border: none; border-radius: 10px; padding: 11px 18px; font-size: 14px; font-weight: 500; cursor: pointer; }
+    button.send-btn:hover:not(:disabled) { background: var(--accent-hover); }
+    button.send-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .loading { color: var(--muted); font-style: italic; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-top">
+      <div class="brand">
+        <h1>Literature Review RAG</h1>
+        <a href="/docs" target="_blank">API Docs</a>
+      </div>
+      <div class="header-actions">
+        <input id="apiKeyInput" class="key-input" type="password" placeholder="Optional: Your Gemini API Key" title="Stored only in your browser" />
+        <input id="pdfFileInput" type="file" accept=".pdf" multiple hidden />
+        <button id="uploadBtn" class="action-btn primary" type="button">+ Upload PDF</button>
+        <button id="newChatBtn" class="action-btn" type="button">New Chat</button>
+        <button id="exportBtn" class="action-btn" type="button" disabled>Export Notes (.md)</button>
+      </div>
+    </div>
+    <div id="papersBar" class="papers-bar">Loading indexed PDFs...</div>
+  </header>
+
+  <div id="statusBanner" class="status-banner"></div>
+  <main id="chat"></main>
+
+  <footer>
+    <form id="askForm" class="composer">
+      <div class="controls">
+        <label><span id="kLabel">Chunks / paper:</span><input id="kInput" type="number" min="1" max="20" value="4" /></label>
+        <label><input id="perPaperInput" type="checkbox" checked /> Per-paper coverage</label>
+        <label>Workspace:<input id="collectionInput" type="text" /></label>
+        <span id="selectionSummary"></span>
+      </div>
+      <div class="input-row">
+        <textarea id="questionInput" rows="1" placeholder="Upload your PDFs above and ask anything about them... (Enter to send)"></textarea>
+        <button id="sendBtn" class="send-btn" type="submit">Ask</button>
+      </div>
+    </form>
+  </footer>
+
+  <script>
+    const chat = document.getElementById("chat");
+    const form = document.getElementById("askForm");
+    const questionInput = document.getElementById("questionInput");
+    const kInput = document.getElementById("kInput");
+    const kLabel = document.getElementById("kLabel");
+    const perPaperInput = document.getElementById("perPaperInput");
+    const collectionInput = document.getElementById("collectionInput");
+    const apiKeyInput = document.getElementById("apiKeyInput");
+    const sendBtn = document.getElementById("sendBtn");
+    const papersBar = document.getElementById("papersBar");
+    const selectionSummary = document.getElementById("selectionSummary");
+    const uploadBtn = document.getElementById("uploadBtn");
+    const newChatBtn = document.getElementById("newChatBtn");
+    const pdfFileInput = document.getElementById("pdfFileInput");
+    const exportBtn = document.getElementById("exportBtn");
+    const statusBanner = document.getElementById("statusBanner");
+
+    const isLocal = ["localhost", "127.0.0.1"].includes(location.hostname);
+    let savedWs = localStorage.getItem("rag_workspace");
+    if (!savedWs) {
+      savedWs = isLocal ? "docs" : "ws_" + (crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Math.random().toString(36).slice(2, 10));
+      localStorage.setItem("rag_workspace", savedWs);
+    }
+    collectionInput.value = savedWs;
+    apiKeyInput.value = localStorage.getItem("rag_gemini_key") || "";
+    apiKeyInput.addEventListener("input", () => localStorage.setItem("rag_gemini_key", apiKeyInput.value.trim()));
+
+    const STARTER_PROMPTS = [
+      "Create a Markdown table comparing datasets, models, and metrics across all selected papers.",
+      "What are the main limitations and research gaps reported across these papers?",
+      "Summarize the methodology and key findings of each paper with page citations.",
+    ];
+
+    let allPapers = [];
+    let selectedPapers = new Set();
+    let chatHistory = [];
+    let sessionLog = [];
+
+    function authHeaders(extra = {}) {
+      const key = apiKeyInput.value.trim();
+      return key ? { ...extra, "X-Gemini-Api-Key": key } : extra;
+    }
+
+    function currentWorkspace() {
+      return collectionInput.value.trim() || "docs";
+    }
+
+    function pdfUrl(file, page = null) {
+      const base = `/pdfs/${encodeURIComponent(currentWorkspace())}/${encodeURIComponent(file)}`;
+      return page ? `${base}#page=${page}` : base;
+    }
+
+    function showStatus(msg, isError = false, autoHideMs = 0) {
+      statusBanner.textContent = msg;
+      statusBanner.className = isError ? "status-banner error" : "status-banner";
+      statusBanner.style.display = "block";
+      if (autoHideMs > 0) {
+        setTimeout(() => { if (statusBanner.textContent === msg) statusBanner.style.display = "none"; }, autoHideMs);
+      }
+    }
+
+    function renderEmptyState() {
+      chat.innerHTML = "";
+      const wrap = document.createElement("div");
+      wrap.id = "emptyState";
+      wrap.className = "empty-state";
+      wrap.innerHTML = `<h2>Ask across your research papers</h2><p>Upload your own PDFs into your private workspace, filter papers anytime, and export tables to Markdown or LaTeX.</p>`;
+      const sug = document.createElement("div");
+      sug.className = "suggestions";
+      STARTER_PROMPTS.forEach((text) => {
+        const btn = document.createElement("button");
+        btn.className = "suggestion-btn";
+        btn.type = "button";
+        btn.textContent = text;
+        btn.onclick = () => askQuestion(text);
+        sug.appendChild(btn);
+      });
+      wrap.appendChild(sug);
+      chat.appendChild(wrap);
+    }
+
+    function updateSelectionSummary() {
+      const k = Math.max(1, parseInt(kInput.value, 10) || 4);
+      const perPaper = perPaperInput.checked;
+      kLabel.textContent = perPaper ? "Chunks / paper:" : "Total chunks:";
+      if (!allPapers.length) { selectionSummary.textContent = "No PDFs in workspace"; return; }
+      const totalChunks = perPaper ? k * selectedPapers.size : k;
+      const turns = Math.floor(chatHistory.length / 2);
+      const memText = turns ? ` · Memory: ${turns} turn${turns === 1 ? "" : "s"}` : "";
+      selectionSummary.textContent = `Scope: ${selectedPapers.size}/${allPapers.length} PDFs (up to ${totalChunks} chunks)${memText}`;
+    }
+
+    function renderPapersBar(chunksPerPaper = {}) {
+      papersBar.innerHTML = "";
+      if (!allPapers.length) {
+        papersBar.textContent = "No PDFs in this workspace yet. Click '+ Upload PDF' to add your papers.";
+        updateSelectionSummary();
+        return;
+      }
+      const label = document.createElement("span");
+      label.textContent = "Papers:";
+      papersBar.appendChild(label);
+
+      const allBtn = document.createElement("button");
+      allBtn.type = "button"; allBtn.className = "filter-link"; allBtn.textContent = "All";
+      allBtn.onclick = () => { selectedPapers = new Set(allPapers); renderPapersBar(chunksPerPaper); };
+      papersBar.appendChild(allBtn);
+
+      const noneBtn = document.createElement("button");
+      noneBtn.type = "button"; noneBtn.className = "filter-link"; noneBtn.textContent = "None";
+      noneBtn.onclick = () => { selectedPapers.clear(); renderPapersBar(chunksPerPaper); };
+      papersBar.appendChild(noneBtn);
+
+      allPapers.forEach((name) => {
+        const isChecked = selectedPapers.has(name);
+        const pill = document.createElement("span");
+        pill.className = isChecked ? "paper-pill selected" : "paper-pill";
+
+        const lbl = document.createElement("label");
+        const cb = document.createElement("input");
+        cb.type = "checkbox"; cb.checked = isChecked;
+        cb.onchange = () => {
+          if (cb.checked) selectedPapers.add(name); else selectedPapers.delete(name);
+          pill.className = cb.checked ? "paper-pill selected" : "paper-pill";
+          updateSelectionSummary();
+        };
+        const txt = document.createElement("span");
+        txt.textContent = chunksPerPaper[name] ? `${name} (${chunksPerPaper[name]})` : name;
+        lbl.appendChild(cb); lbl.appendChild(txt);
+
+        const openLink = document.createElement("a");
+        openLink.className = "pill-icon"; openLink.href = pdfUrl(name); openLink.target = "_blank"; openLink.rel = "noopener";
+        openLink.title = `Open ${name}`; openLink.textContent = "↗";
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button"; delBtn.className = "pill-icon"; delBtn.title = `Remove ${name}`; delBtn.textContent = "×";
+        delBtn.onclick = async () => {
+          await fetch(`/papers/${encodeURIComponent(name)}?collection=${encodeURIComponent(currentWorkspace())}`, { method: "DELETE" });
+          selectedPapers.delete(name);
+          await loadPapers(false);
+          showStatus(`Removed ${name}.`, false, 3000);
+        };
+
+        pill.appendChild(lbl); pill.appendChild(openLink); pill.appendChild(delBtn);
+        papersBar.appendChild(pill);
+      });
+      updateSelectionSummary();
+    }
+
+    async function loadPapers(selectNew = true) {
+      try {
+        const res = await fetch(`/papers?collection=${encodeURIComponent(currentWorkspace())}`);
+        const data = await res.json();
+        const prev = new Set(allPapers);
+        allPapers = data.papers || [];
+        if (prev.size === 0) selectedPapers = new Set(allPapers);
+        else {
+          selectedPapers = new Set([...selectedPapers].filter((p) => allPapers.includes(p)));
+          if (selectNew) allPapers.forEach((p) => { if (!prev.has(p)) selectedPapers.add(p); });
+        }
+        renderPapersBar(data.chunks_per_paper || {});
+      } catch {
+        papersBar.textContent = "Could not load paper list";
+      }
+    }
+
+    function escapeHtml(text) {
+      return text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function escapeLatex(text) {
+      return text
+        .replace(/\\/g, "\\textbackslash{}").replace(/([&%$#_{}])/g, "\\$1")
+        .replace(/~/g, "\\textasciitilde{}").replace(/\^/g, "\\textasciicircum{}")
+        .replace(/•/g, "\\textbullet\\ ").replace(/–/g, "--").replace(/—/g, "---")
+        .replace(/±/g, "$\\pm$").replace(/×/g, "$\\times$").replace(/≤/g, "$\\le$").replace(/≥/g, "$\\ge$");
+    }
+
+    function formatInlineLatex(text) {
+      const parts = [];
+      let rest = text.replace(/<br\s*\/?>/gi, "; ");
+      const tokenRe = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/;
+      while (rest.length) {
+        const m = rest.match(tokenRe);
+        if (!m) { parts.push(escapeLatex(rest)); break; }
+        if (m.index > 0) parts.push(escapeLatex(rest.slice(0, m.index)));
+        const tok = m[0];
+        if (tok.startsWith("**")) parts.push(`\\textbf{${escapeLatex(tok.slice(2, -2))}}`);
+        else if (tok.startsWith("*")) parts.push(`\\textit{${escapeLatex(tok.slice(1, -1))}}`);
+        else parts.push(`\\texttt{${escapeLatex(tok.slice(1, -1))}}`);
+        rest = rest.slice(m.index + tok.length);
+      }
+      return parts.join("");
+    }
+
+    function markdownToLatex(md) {
+      const lines = md.replace(/\r\n/g, "\n").split("\n");
+      const out = [];
+      let inList = false, hasTable = false, i = 0;
+      const closeList = () => { if (inList) { out.push("\\end{itemize}"); inList = false; } };
+      while (i < lines.length) {
+        const line = lines[i].trim();
+        if (line.startsWith("|") && i + 1 < lines.length && /^\|?[\s:-]+\|/.test(lines[i + 1].trim())) {
+          closeList(); hasTable = true;
+          const parseRow = (r) => r.replace(/^\||\|$/g, "").split("|").map((c) => formatInlineLatex(c.trim()));
+          const headers = parseRow(line); i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].trim().startsWith("|")) { rows.push(parseRow(lines[i].trim())); i++; }
+          const colSpec = headers.map((_, idx) => idx === 0 ? ">{\\RaggedRight\\arraybackslash}p{3.4cm}" : ">{\\RaggedRight\\arraybackslash}X").join(" ");
+          out.push("\\begin{table}[htbp]", "\\centering", "\\scriptsize", "\\renewcommand{\\arraystretch}{1.25}", `\\begin{tabularx}{\\textwidth}{${colSpec}}`, "\\toprule", headers.map((h) => `\\textbf{${h}}`).join(" & ") + " \\\\", "\\midrule");
+          rows.forEach((r) => out.push(r.join(" & ") + " \\\\"));
+          out.push("\\bottomrule", "\\end{tabularx}", "\\end{table}");
+          continue;
+        }
+        if (!line) { closeList(); out.push(""); }
+        else if (line.startsWith("### ")) { closeList(); out.push(`\\subsubsection{${formatInlineLatex(line.slice(4))}}`); }
+        else if (line.startsWith("## ")) { closeList(); out.push(`\\subsection{${formatInlineLatex(line.slice(3))}}`); }
+        else if (line.startsWith("# ")) { closeList(); out.push(`\\section{${formatInlineLatex(line.slice(2))}}`); }
+        else if (/^[-*]\s+/.test(line)) { if (!inList) { out.push("\\begin{itemize}"); inList = true; } out.push(`  \\item ${formatInlineLatex(line.replace(/^[-*]\s+/, ""))}`); }
+        else { closeList(); out.push(formatInlineLatex(line)); }
+        i++;
+      }
+      closeList();
+      const body = out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+      if (!hasTable) return body;
+      return [
+        "% Standalone Overleaf template (copy only \\begin{table}...\\end{table} into an existing thesis)",
+        "\\documentclass[10pt]{article}",
+        "\\usepackage[landscape, margin=0.6in]{geometry}",
+        "\\usepackage[utf8]{inputenc}",
+        "\\usepackage{booktabs, tabularx, ragged2e}",
+        "\\begin{document}", "", body, "", "\\end{document}",
+      ].join("\n");
+    }
+
+    function renderMarkdown(raw) {
+      let html = window.marked ? marked.parse(raw, { breaks: true }) : escapeHtml(raw).replace(/\n/g, "<br>");
+      if (window.DOMPurify) html = DOMPurify.sanitize(html);
+      return html.replace(/([A-Za-z0-9_.-]+\.pdf)\s+p\.(\d+)/g, (_, file, page) =>
+        `<a class="cite-link" href="${pdfUrl(file, page)}" target="_blank" rel="noopener">${escapeHtml(file)} p.${page}</a>`
+      );
+    }
+
+    function appendUserMessage(text) {
+      const empty = document.getElementById("emptyState");
+      if (empty) empty.remove();
+      const div = document.createElement("div");
+      div.className = "msg user";
+      div.textContent = text;
+      chat.appendChild(div);
+      chat.scrollTop = chat.scrollHeight;
+    }
+
+    function finalizeFooter(container, answerText, sources) {
+      const footer = document.createElement("div");
+      footer.className = "msg-footer";
+      const sourcesWrap = document.createElement("div");
+      sourcesWrap.className = "sources";
+      const seen = new Set();
+      (sources || []).forEach(({ source, page }) => {
+        const key = `${source}#${page}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const a = document.createElement("a");
+        a.className = "source-chip"; a.href = pdfUrl(source, page); a.target = "_blank"; a.rel = "noopener";
+        a.textContent = `${source} · p.${page}`;
+        sourcesWrap.appendChild(a);
+      });
+      const copyGroup = document.createElement("div");
+      copyGroup.className = "copy-group";
+      const copyMdBtn = document.createElement("button");
+      copyMdBtn.className = "copy-btn"; copyMdBtn.type = "button"; copyMdBtn.textContent = "Copy Markdown";
+      copyMdBtn.onclick = async () => { await navigator.clipboard.writeText(answerText); copyMdBtn.textContent = "Copied!"; setTimeout(() => (copyMdBtn.textContent = "Copy Markdown"), 1500); };
+      const copyTexBtn = document.createElement("button");
+      copyTexBtn.className = "copy-btn"; copyTexBtn.type = "button"; copyTexBtn.textContent = "Copy LaTeX";
+      copyTexBtn.onclick = async () => { await navigator.clipboard.writeText(markdownToLatex(answerText)); copyTexBtn.textContent = "Copied!"; setTimeout(() => (copyTexBtn.textContent = "Copy LaTeX"), 1500); };
+      copyGroup.appendChild(copyMdBtn); copyGroup.appendChild(copyTexBtn);
+      footer.appendChild(sourcesWrap); footer.appendChild(copyGroup);
+      container.appendChild(footer);
+      chat.scrollTop = chat.scrollHeight;
+    }
+
+    async function askQuestion(question) {
+      const trimmed = question.trim();
+      if (!trimmed) return;
+      if (allPapers.length > 0 && selectedPapers.size === 0) {
+        showStatus("Select at least one PDF above before asking.", true, 4000);
+        return;
+      }
+
+      appendUserMessage(trimmed);
+      questionInput.value = "";
+      questionInput.style.height = "auto";
+      sendBtn.disabled = true;
+
+      const bubble = document.createElement("div");
+      bubble.className = "msg assistant loading";
+      bubble.textContent = "Retrieving chunks...";
+      chat.appendChild(bubble);
+      chat.scrollTop = chat.scrollHeight;
+
+      const scope = [...selectedPapers];
+      let fullText = "", sources = [], bodyEl = null;
+
+      try {
+        const res = await fetch("/ask/stream", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            question: trimmed,
+            collection: currentWorkspace(),
+            k: Math.max(1, parseInt(kInput.value, 10) || 4),
+            per_paper: perPaperInput.checked,
+            sources: scope.length < allPapers.length ? scope : null,
+            history: chatHistory.slice(-4),
+          }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop();
+
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const ev = JSON.parse(line);
+            if (ev.type === "error") throw new Error(ev.detail || "Generation failed");
+            if (ev.type === "meta") {
+              sources = ev.sources || [];
+              bubble.className = "msg assistant";
+              bubble.innerHTML = "";
+              if (ev.search_query && ev.search_query.trim() !== trimmed) {
+                const note = document.createElement("div");
+                note.className = "rewritten-note";
+                note.textContent = `Searched: "${ev.search_query}"`;
+                bubble.appendChild(note);
+              }
+              bodyEl = document.createElement("div");
+              bodyEl.className = "md";
+              bodyEl.textContent = "Generating...";
+              bubble.appendChild(bodyEl);
+            } else if (ev.type === "token") {
+              fullText += ev.text;
+              if (bodyEl) bodyEl.innerHTML = renderMarkdown(fullText);
+              chat.scrollTop = chat.scrollHeight;
+            }
+          }
+        }
+
+        if (bodyEl) bodyEl.innerHTML = renderMarkdown(fullText);
+        finalizeFooter(bubble, fullText, sources);
+        chatHistory.push({ role: "user", content: trimmed }, { role: "assistant", content: fullText });
+        sessionLog.push({ question: trimmed, scope: scope.length ? scope : allPapers, answer: fullText, sources });
+        exportBtn.disabled = false;
+        updateSelectionSummary();
+      } catch (err) {
+        bubble.className = "msg error";
+        bubble.textContent = `Error: ${err.message}`;
+      } finally {
+        sendBtn.disabled = false;
+        questionInput.focus();
+      }
+    }
+
+    newChatBtn.addEventListener("click", () => {
+      chatHistory = []; sessionLog = []; exportBtn.disabled = true;
+      renderEmptyState(); updateSelectionSummary();
+    });
+
+    uploadBtn.addEventListener("click", () => pdfFileInput.click());
+    pdfFileInput.addEventListener("change", async () => {
+      const files = [...pdfFileInput.files];
+      if (!files.length) return;
+      pdfFileInput.value = ""; uploadBtn.disabled = true;
+      try {
+        for (let i = 0; i < files.length; i++) {
+          showStatus(`Uploading & indexing ${files[i].name} (${i + 1}/${files.length})...`);
+          const fd = new FormData();
+          fd.append("file", files[i]);
+          fd.append("collection", currentWorkspace());
+          const res = await fetch("/upload", { method: "POST", headers: authHeaders(), body: fd });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || `Upload failed (${res.status})`);
+          showStatus(`Indexed ${data.filename}: ${data.new_chunks} new chunks (${data.chunks} total).`, false, 4000);
+        }
+        await loadPapers(true);
+      } catch (err) {
+        showStatus(`Upload error: ${err.message}`, true, 7000);
+      } finally {
+        uploadBtn.disabled = false;
+      }
+    });
+
+    exportBtn.addEventListener("click", () => {
+      if (!sessionLog.length) return;
+      const lines = ["# Literature Review Notes", `Exported: ${new Date().toLocaleString()}`, ""];
+      sessionLog.forEach((e, i) => {
+        const uniq = [...new Set(e.sources.map((s) => `${s.source} p.${s.page}`))];
+        lines.push(`## Q${i + 1}: ${e.question}`, `*Scope: ${e.scope.join(", ")}*`, "", e.answer, "");
+        if (uniq.length) lines.push(`**Sources:** ${uniq.join("; ")}`, "");
+        lines.push("---", "");
+      });
+      const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a"); a.href = url; a.download = `lit-review-notes-${new Date().toISOString().slice(0, 10)}.md`; a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    form.addEventListener("submit", (e) => { e.preventDefault(); askQuestion(questionInput.value); });
+    questionInput.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); askQuestion(questionInput.value); } });
+    questionInput.addEventListener("input", () => { questionInput.style.height = "auto"; questionInput.style.height = Math.min(questionInput.scrollHeight, 160) + "px"; });
+    kInput.addEventListener("input", updateSelectionSummary);
+    perPaperInput.addEventListener("change", updateSelectionSummary);
+    collectionInput.addEventListener("change", () => {
+      localStorage.setItem("rag_workspace", currentWorkspace());
+      chatHistory = []; sessionLog = []; exportBtn.disabled = true;
+      renderEmptyState(); loadPapers(true);
+    });
+
+    renderEmptyState();
+    loadPapers(true);
+  </script>
+</body>
+</html>

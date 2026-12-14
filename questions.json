@@ -1,0 +1,54 @@
+[
+  {
+    "question": "What precision did Faster R-CNN reach for detecting OTTL regions in the tea plucking point study?",
+    "must_contain": "79.4"
+  },
+  {
+    "question": "Which FCN skip architecture performed best for plucking area localization?",
+    "must_contain": "FCN-16"
+  },
+  {
+    "question": "How many images were annotated to train the first-stage Faster R-CNN?",
+    "must_contain": "4015"
+  },
+  {
+    "question": "What mAP did YOLO-TBD-L reach on the self-built tea bud dataset?",
+    "must_contain": "87.04"
+  },
+  {
+    "question": "How many images are in the self-built tea bud dataset used for YOLO-TBD?",
+    "must_contain": "2576"
+  },
+  {
+    "question": "Which graphics card was used to train YOLO-TBD?",
+    "must_contain": "Quadro RTX 6000"
+  },
+  {
+    "question": "How many images does the JinQiu tea dataset contain?",
+    "must_contain": "3963"
+  },
+  {
+    "question": "What inference speed did TPFD-Net achieve on the Jetson Orin NX at 320x320?",
+    "must_contain": "28.73"
+  },
+  {
+    "question": "What does the SOSA loss stand for?",
+    "must_contain": "Score-Oriented Soft Alignment"
+  },
+  {
+    "question": "How many epochs was TPFD-Net trained for?",
+    "must_contain": "100 epochs"
+  },
+  {
+    "question": "What mAP did the SORC detector achieve in the Swin-Transformer picking point paper?",
+    "must_contain": "82.3"
+  },
+  {
+    "question": "Which tea variety was used for image collection in the SORC-SFT study?",
+    "must_contain": "Longjing No. 34"
+  },
+  {
+    "question": "Which phone camera captured the images in the SORC-SFT study?",
+    "must_contain": "iPhone 13"
+  }
+]
