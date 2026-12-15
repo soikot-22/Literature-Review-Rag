@@ -6,6 +6,8 @@
   <title>Literature Review RAG</title>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16/dist/katex.min.css" />
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16/dist/katex.min.js"></script>
   <style>
     :root {
       --bg: #f8fafc; --surface: #ffffff; --border: #e2e8f0;
@@ -84,6 +86,7 @@
     .md th, .md td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
     .md th { background: #f8fafc; font-weight: 600; }
     .md code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; font-size: 12.5px; }
+    .md .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; margin: 10px 0; }
     .cite-link { color: var(--chip-text); background: var(--chip-bg); padding: 1px 5px; border-radius: 4px; text-decoration: none; font-size: 12.5px; font-weight: 500; }
     .cite-link:hover { text-decoration: underline; }
     .msg-footer { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
@@ -331,14 +334,15 @@
     function formatInlineLatex(text) {
       const parts = [];
       let rest = text.replace(/<br\s*\/?>/gi, "; ");
-      const tokenRe = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/;
+      const tokenRe = /(\$\$[\s\S]+?\$\$|\$(?!\s)[^$\n]+?(?<!\s)\$|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/;
       while (rest.length) {
         const m = rest.match(tokenRe);
         if (!m) { parts.push(escapeLatex(rest)); break; }
         if (m.index > 0) parts.push(escapeLatex(rest.slice(0, m.index)));
         const tok = m[0];
-        if (tok.startsWith("**")) parts.push(`\\textbf{${escapeLatex(tok.slice(2, -2))}}`);
-        else if (tok.startsWith("*")) parts.push(`\\textit{${escapeLatex(tok.slice(1, -1))}}`);
+        if (tok.startsWith("$")) parts.push(tok);
+        else if (tok.startsWith("**")) parts.push(`\\textbf{${formatInlineLatex(tok.slice(2, -2))}}`);
+        else if (tok.startsWith("*")) parts.push(`\\textit{${formatInlineLatex(tok.slice(1, -1))}}`);
         else parts.push(`\\texttt{${escapeLatex(tok.slice(1, -1))}}`);
         rest = rest.slice(m.index + tok.length);
       }
@@ -380,17 +384,58 @@
         "\\documentclass[10pt]{article}",
         "\\usepackage[landscape, margin=0.6in]{geometry}",
         "\\usepackage[utf8]{inputenc}",
-        "\\usepackage{booktabs, tabularx, ragged2e}",
+        "\\usepackage{amsmath, amssymb, booktabs, tabularx, ragged2e}",
         "\\begin{document}", "", body, "", "\\end{document}",
       ].join("\n");
     }
+    function renderMathExpr(expr, displayMode) {
+      if (window.katex) {
+        try {
+          return katex.renderToString(expr.trim(), {
+            displayMode,
+            throwOnError: false,
+            strict: false,
+          });
+        } catch {}
+      }
+      return escapeHtml(displayMode ? `$$${expr}$$` : `$${expr}$`);
+    }
 
     function renderMarkdown(raw) {
-      let html = window.marked ? marked.parse(raw, { breaks: true }) : escapeHtml(raw).replace(/\n/g, "<br>");
+      const codeBlocks = [];
+      const mathBlocks = [];
+
+      let text = raw.replace(/```[\s\S]*?```|`[^`\n]+`/g, (m) => {
+        const id = codeBlocks.length;
+        codeBlocks.push(m);
+        return `@@CODE${id}@@`;
+      });
+
+      text = text.replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]/g, (_, a, b) => {
+        const id = mathBlocks.length;
+        mathBlocks.push({ expr: a ?? b, display: true });
+        return `@@MATH${id}@@`;
+      });
+
+      text = text.replace(/(?<!\\)\$(?!\s)((?:\\.|[^$\n])+?)(?<!\s)\$(?!\d)|\\\((.+?)\\\)/g, (_, a, b) => {
+        const id = mathBlocks.length;
+        mathBlocks.push({ expr: a ?? b, display: false });
+        return `@@MATH${id}@@`;
+      });
+
+      text = text.replace(/@@CODE(\d+)@@/g, (_, i) => codeBlocks[Number(i)]);
+
+      let html = window.marked ? marked.parse(text, { breaks: true }) : escapeHtml(text).replace(/\n/g, "<br>");
       if (window.DOMPurify) html = DOMPurify.sanitize(html);
-      return html.replace(/([A-Za-z0-9_.-]+\.pdf)\s+p\.(\d+)/g, (_, file, page) =>
+
+      html = html.replace(/([A-Za-z0-9_.-]+\.pdf)\s+p\.(\d+)/g, (_, file, page) =>
         `<a class="cite-link" href="${pdfUrl(file, page)}" target="_blank" rel="noopener">${escapeHtml(file)} p.${page}</a>`
       );
+
+      return html.replace(/@@MATH(\d+)@@/g, (_, i) => {
+        const m = mathBlocks[Number(i)];
+        return m ? renderMathExpr(m.expr, m.display) : "";
+      });
     }
 
     function appendUserMessage(text) {
