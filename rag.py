@@ -162,10 +162,14 @@ def delete_paper(filename: str, collection: str = "docs") -> None:
     col.delete(where={"source": filename})
 
 
+def _clean_text(text: str) -> str:
+    return text.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+
+
 def chunk_text(text: str, size: int = 1400, overlap: int = 200):
     if overlap >= size:
         raise ValueError("overlap must be smaller than size")
-    text = " ".join(text.split())
+    text = " ".join(_clean_text(text).split())
     chunks, start = [], 0
     while start < len(text):
         chunks.append(text[start:start + size])
@@ -182,7 +186,7 @@ def load_pdf(path: Path, strip_references: bool = True):
         total_pages = len(doc)
         for i, page in enumerate(doc):
             page_no = i + 1
-            text = page.get_text("text") or ""
+            text = _clean_text(page.get_text("text") or "")
             if strip_references and page_no > total_pages * 0.5:
                 m = REF_HEADING_RE.search(text)
                 if m:
