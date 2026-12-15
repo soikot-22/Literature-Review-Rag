@@ -15,6 +15,7 @@ import pymupdf
 
 EMBED_MODEL = os.getenv("EMBED_MODEL", "gemini-embedding-001")
 GEN_MODEL = os.getenv("GEN_MODEL", "gemini-3.8-flash")
+FALLBACK_MODEL = os.getenv("FALLBACK_MODEL", "").strip()
 DB_PATH = os.getenv("DB_PATH", "chroma_db")
 
 _default_client = None
@@ -289,29 +290,75 @@ def _build_prompt(question, collection, k, per_paper, sources, history, api_key)
     source_list = [{"source": h["source"], "page": h["page"]} for h in ordered]
     return prompt, source_list, search_query
 
+def _candidate_models():
+    models = [GEN_MODEL]
+    if FALLBACK_MODEL and FALLBACK_MODEL not in models:
+        models.append(FALLBACK_MODEL)
+    return models
+
+
+def _empty_workspace_msg(collection: str) -> str:
+    if get_collection(collection).count() == 0:
+        return (
+            "No indexed PDFs were found in this workspace. "
+            "If the free server slept after 15 minutes of inactivity, refresh the page and re-upload your PDFs."
+        )
+    return "No relevant excerpts were found in the selected PDFs."
 
 def answer(question, collection="docs", k=4, per_paper=True, sources=None, history=None, api_key=None):
     prompt, source_list, search_query = _build_prompt(
         question, collection, k, per_paper, sources, history, api_key
     )
     if not prompt:
-        return {"answer": "I don't know.", "sources": [], "search_query": search_query}
-    resp = get_client(api_key).models.generate_content(model=GEN_MODEL, contents=prompt)
-    return {"answer": resp.text, "sources": source_list, "search_query": search_query}
+        return {"answer": _empty_workspace_msg(collection), "sources": [], "search_query": search_query}
+
+    client = get_client(api_key)
+    last_err = None
+    for model in _candidate_models():
+        for attempt in range(3):
+            try:
+                resp = client.models.generate_content(model=model, contents=prompt)
+                return {"answer": resp.text, "sources": source_list, "search_query": search_query}
+            except (errors.ClientError, errors.ServerError) as e:
+                last_err = e
+                if getattr(e, "code", None) in (429, 503) and attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+                else:
+                    break
+    raise last_err
 
 
 def answer_stream(question, collection="docs", k=4, per_paper=True, sources=None, history=None, api_key=None):
-    """Yield structured events so the browser renders tokens as they arrive."""
+    """Yield structured events with automatic retry on transient 503/429 errors."""
     prompt, source_list, search_query = _build_prompt(
         question, collection, k, per_paper, sources, history, api_key
     )
     yield {"type": "meta", "sources": source_list, "search_query": search_query}
     if not prompt:
-        yield {"type": "token", "text": "I don't know."}
+        yield {"type": "token", "text": _empty_workspace_msg(collection)}
         yield {"type": "done"}
         return
-    stream = get_client(api_key).models.generate_content_stream(model=GEN_MODEL, contents=prompt)
-    for chunk in stream:
-        if chunk.text:
-            yield {"type": "token", "text": chunk.text}
-    yield {"type": "done"}
+
+    client = get_client(api_key)
+    last_err = None
+    for model in _candidate_models():
+        for attempt in range(3):
+            yielded = False
+            try:
+                stream = client.models.generate_content_stream(model=model, contents=prompt)
+                for chunk in stream:
+                    if chunk.text:
+                        yielded = True
+                        yield {"type": "token", "text": chunk.text}
+                yield {"type": "done"}
+                return
+            except (errors.ClientError, errors.ServerError) as e:
+                last_err = e
+                if not yielded and getattr(e, "code", None) in (429, 503) and attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+                else:
+                    break
+
+    if getattr(last_err, "code", None) == 503:
+        raise RuntimeError("Gemini is temporarily busy (503). Please try again in a few seconds.")
+    raise last_err
