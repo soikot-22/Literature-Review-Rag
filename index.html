@@ -121,6 +121,7 @@
       </div>
       <div class="header-actions">
         <input id="apiKeyInput" class="key-input" type="password" placeholder="Optional: Your Gemini API Key" title="Stored only in your browser" />
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="font-size:12px;color:var(--accent);text-decoration:none;">Get free key ↗</a>
         <input id="pdfFileInput" type="file" accept=".pdf" multiple hidden />
         <button id="uploadBtn" class="action-btn primary" type="button">+ Upload PDF</button>
         <button id="newChatBtn" class="action-btn" type="button">New Chat</button>
@@ -466,7 +467,10 @@
             history: chatHistory.slice(-4),
           }),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || `HTTP ${res.status}`);
+        }
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder();

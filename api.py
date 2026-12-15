@@ -1,7 +1,10 @@
+from collections import defaultdict
+from datetime import date
 import json
+import os
 from pathlib import Path
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 import rag
@@ -10,6 +13,12 @@ BASE_DIR = Path(__file__).resolve().parent
 DOCS_DIR = (BASE_DIR / "docs").resolve()
 INDEX_HTML = BASE_DIR / "index.html"
 MAX_PDF_BYTES = 25 * 1024 * 1024  # 25 MB per file
+
+DAILY_SHARED_UPLOADS = int(os.getenv("DAILY_SHARED_UPLOADS", "5"))
+DAILY_SHARED_ASKS = int(os.getenv("DAILY_SHARED_ASKS", "20"))
+
+_usage_day = date.today().isoformat()
+_usage: dict[tuple[str, str], int] = defaultdict(int)
 
 app = FastAPI(title="Literature Review RAG")
 
@@ -35,9 +44,42 @@ def workspace_dir(collection: str) -> Path:
     return (DOCS_DIR / safe).resolve()
 
 
+def enforce_shared_limit(request: Request, action: str, api_key: str | None) -> None:
+    """Rate-limit shared-key usage per IP; bypass completely when a student supplies their own key."""
+    if (api_key or "").strip():
+        return
+    if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        return
+
+    global _usage_day
+    today = date.today().isoformat()
+    if _usage_day != today:
+        _usage.clear()
+        _usage_day = today
+
+    forwarded = request.headers.get("x-forwarded-for", "")
+    ip = forwarded.split(",")[0].strip() or (request.client.host if request.client else "unknown")
+    limit = DAILY_SHARED_UPLOADS if action == "upload" else DAILY_SHARED_ASKS
+
+    if _usage[(ip, action)] >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Daily free limit reached ({limit} {action}s/day on the shared key). "
+                "Paste your own free Google AI Studio key in the top bar for unlimited use."
+            ),
+        )
+    _usage[(ip, action)] += 1
+
+
 @app.get("/", include_in_schema=False)
 def home():
     return FileResponse(INDEX_HTML)
+
+
+@app.head("/", include_in_schema=False)
+def home_head():
+    return Response(status_code=200)
 
 
 @app.get("/health", include_in_schema=False)
@@ -79,10 +121,12 @@ def serve_workspace_pdf(collection: str, filename: str):
 
 @app.post("/upload")
 def upload_pdf(
+    request: Request,
     file: UploadFile = File(...),
     collection: str = Form("docs"),
     x_gemini_api_key: str | None = Header(default=None),
 ):
+    enforce_shared_limit(request, "upload", x_gemini_api_key)
     filename = Path(file.filename or "").name
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only .pdf files are supported.")
@@ -104,7 +148,8 @@ def upload_pdf(
 
 
 @app.post("/ask")
-def ask(q: Question, x_gemini_api_key: str | None = Header(default=None)):
+def ask(request: Request, q: Question, x_gemini_api_key: str | None = Header(default=None)):
+    enforce_shared_limit(request, "ask", x_gemini_api_key)
     try:
         return rag.answer(
             q.question,
@@ -120,7 +165,9 @@ def ask(q: Question, x_gemini_api_key: str | None = Header(default=None)):
 
 
 @app.post("/ask/stream")
-def ask_stream(q: Question, x_gemini_api_key: str | None = Header(default=None)):
+def ask_stream(request: Request, q: Question, x_gemini_api_key: str | None = Header(default=None)):
+    enforce_shared_limit(request, "ask", x_gemini_api_key)
+
     def event_stream():
         try:
             for ev in rag.answer_stream(
