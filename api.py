@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 import rag
@@ -113,9 +113,18 @@ def remove_paper(filename: str, collection: str = "docs"):
 @app.get("/pdfs/{collection}/{filename}", include_in_schema=False)
 def serve_workspace_pdf(collection: str, filename: str):
     ws_dir = workspace_dir(collection)
-    pdf_path = (ws_dir / Path(filename).name).resolve()
-    if pdf_path.parent != ws_dir or pdf_path.suffix.lower() != ".pdf" or not pdf_path.is_file():
+    clean_name = Path(filename).name
+    pdf_path = (ws_dir / clean_name).resolve()
+    if pdf_path.parent != ws_dir or pdf_path.suffix.lower() != ".pdf":
         raise HTTPException(status_code=404, detail="PDF not found")
+    if not pdf_path.is_file():
+        return HTMLResponse(
+            f"<div style='font-family:sans-serif;max-width:520px;margin:60px auto;line-height:1.6'>"
+            f"<h3>PDF preview expired on free server</h3>"
+            f"<p><strong>{clean_name}</strong> is still indexed in Neon so you can keep searching and asking questions. "
+            f"If you want to view the original PDF pages directly, re-upload the file in your workspace.</p></div>",
+            status_code=404,
+        )
     return FileResponse(pdf_path, media_type="application/pdf")
 
 

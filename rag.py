@@ -1,4 +1,4 @@
-"""Fast, multi-user RAG pipeline: PyMuPDF -> chunks -> Gemini -> Chroma -> streamed answers."""
+"""Fast, multi-user RAG pipeline: PyMuPDF -> chunks -> Gemini -> Neon pgvector (or Chroma) -> streamed answers."""
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -8,7 +8,6 @@ import re
 import time
 from pathlib import Path
 
-import chromadb
 from google import genai
 from google.genai import errors, types
 import pymupdf
@@ -17,15 +16,67 @@ EMBED_MODEL = os.getenv("EMBED_MODEL", "gemini-embedding-001")
 GEN_MODEL = os.getenv("GEN_MODEL", "gemini-3.8-flash")
 FALLBACK_MODEL = os.getenv("FALLBACK_MODEL", "").strip()
 DB_PATH = os.getenv("DB_PATH", "chroma_db")
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 _default_client = None
 _db = None
+_pg_ready = False
 
 REF_HEADING_RE = re.compile(r"(?im)^\s*(?:\d+\.?\s*)?(?:references|bibliography)\s*$")
 
 
+def _use_pg() -> bool:
+    return bool(DATABASE_URL)
+
+
+def _pg_connect():
+    """Open a Postgres connection safe for Neon's pooled PgBouncer endpoint."""
+    import psycopg
+
+    last_err = None
+    for attempt in range(3):
+        try:
+            return psycopg.connect(DATABASE_URL, prepare_threshold=None)
+        except psycopg.OperationalError as e:
+            last_err = e
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+            else:
+                raise last_err
+
+
+def _ensure_pg_schema() -> None:
+    global _pg_ready
+    if _pg_ready:
+        return
+    with _pg_connect() as conn:
+        conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chunks (
+                workspace TEXT NOT NULL,
+                id TEXT NOT NULL,
+                source TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                embedding vector NOT NULL,
+                PRIMARY KEY (workspace, id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chunks_ws_src ON chunks (workspace, source)"
+        )
+        conn.commit()
+    _pg_ready = True
+
+
+def _vec_literal(vec) -> str:
+    return "[" + ",".join(f"{float(x):.7g}" for x in vec) + "]"
+
+
 def sanitize_collection(name: str) -> str:
-    """Ensure collection/workspace names meet ChromaDB naming constraints."""
+    """Ensure collection/workspace names meet ChromaDB and SQL naming constraints."""
     cleaned = re.sub(r"[^a-zA-Z0-9_-]", "", (name or "").strip())[:48]
     if len(cleaned) < 3 or not cleaned[0].isalnum():
         cleaned = f"ws_{cleaned or 'default'}"
@@ -35,9 +86,11 @@ def sanitize_collection(name: str) -> str:
 
 
 def get_db():
-    """Reuse one PersistentClient instead of reopening SQLite/HNSW on every request."""
+    """Reuse one local Chroma PersistentClient when DATABASE_URL is not configured."""
     global _db
     if _db is None:
+        import chromadb
+
         _db = chromadb.PersistentClient(path=DB_PATH)
     return _db
 
@@ -64,15 +117,48 @@ def get_collection(name: str):
     )
 
 
+def _workspace_chunk_count(collection: str) -> int:
+    ws = sanitize_collection(collection)
+    if _use_pg():
+        _ensure_pg_schema()
+        with _pg_connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM chunks WHERE workspace = %s", (ws,)
+            ).fetchone()
+            return int(row[0]) if row else 0
+    return get_collection(ws).count()
+
+
 def list_papers(collection: str = "docs") -> dict[str, int]:
-    col = get_collection(collection)
+    ws = sanitize_collection(collection)
+    if _use_pg():
+        _ensure_pg_schema()
+        with _pg_connect() as conn:
+            rows = conn.execute(
+                "SELECT source, COUNT(*) FROM chunks WHERE workspace = %s GROUP BY source ORDER BY source",
+                (ws,),
+            ).fetchall()
+        return {src: int(cnt) for src, cnt in rows}
+
+    col = get_collection(ws)
     metas = col.get(include=["metadatas"])["metadatas"] or []
     counts = Counter(m["source"] for m in metas if m and "source" in m)
     return {p: counts[p] for p in sorted(counts.keys())}
 
 
 def delete_paper(filename: str, collection: str = "docs") -> None:
-    col = get_collection(collection)
+    ws = sanitize_collection(collection)
+    if _use_pg():
+        _ensure_pg_schema()
+        with _pg_connect() as conn:
+            conn.execute(
+                "DELETE FROM chunks WHERE workspace = %s AND source = %s",
+                (ws, filename),
+            )
+            conn.commit()
+        return
+
+    col = get_collection(ws)
     col.delete(where={"source": filename})
 
 
@@ -147,7 +233,7 @@ def ingest_pdf(
     api_key: str | None = None,
 ):
     pdf = Path(pdf_path)
-    col = get_collection(collection)
+    ws = sanitize_collection(collection)
     ids, docs, metas = [], [], []
     for page_no, text in load_pdf(pdf):
         for j, chunk in enumerate(chunk_text(text, chunk_size, overlap)):
@@ -157,6 +243,41 @@ def ingest_pdf(
     if not docs:
         return {"filename": pdf.name, "chunks": 0, "new_chunks": 0}
 
+    if _use_pg():
+        _ensure_pg_schema()
+        with _pg_connect() as conn:
+            have = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT id FROM chunks WHERE workspace = %s AND source = %s",
+                    (ws, pdf.name),
+                ).fetchall()
+            }
+        todo = [i for i, _id in enumerate(ids) if _id not in have]
+        for start in range(0, len(todo), 100):
+            part = todo[start:start + 100]
+            vecs = embed([docs[i] for i in part], "RETRIEVAL_DOCUMENT", api_key=api_key)
+            rows = [
+                (ws, ids[i], metas[i]["source"], metas[i]["page"], docs[i], _vec_literal(vec))
+                for i, vec in zip(part, vecs)
+            ]
+            with _pg_connect() as conn:
+                with conn.cursor() as cur:
+                    cur.executemany(
+                        """
+                        INSERT INTO chunks (workspace, id, source, page, content, embedding)
+                        VALUES (%s, %s, %s, %s, %s, %s::vector)
+                        ON CONFLICT (workspace, id) DO UPDATE
+                        SET page = EXCLUDED.page,
+                            content = EXCLUDED.content,
+                            embedding = EXCLUDED.embedding
+                        """,
+                        rows,
+                    )
+                conn.commit()
+        return {"filename": pdf.name, "chunks": len(docs), "new_chunks": len(todo)}
+
+    col = get_collection(ws)
     have = existing_ids(col, ids)
     todo = [i for i, _id in enumerate(ids) if _id not in have]
     for start in range(0, len(todo), 100):
@@ -222,11 +343,10 @@ def contextualize_query(question, history, api_key: str | None = None):
 
 
 def retrieve(question, collection="docs", k=4, per_paper=True, sources=None, api_key: str | None = None):
-    col = get_collection(collection)
-    if col.count() == 0:
+    ws = sanitize_collection(collection)
+    source_counts = list_papers(ws)
+    if not source_counts:
         return []
-
-    source_counts = list_papers(collection)
     if sources is not None:
         selected = set(sources)
         source_counts = {s: c for s, c in source_counts.items() if s in selected}
@@ -235,9 +355,52 @@ def retrieve(question, collection="docs", k=4, per_paper=True, sources=None, api
 
     allowed_sources = sorted(source_counts.keys())
     matching_total = sum(source_counts.values())
-    where_filter = _source_where(allowed_sources) if sources is not None else None
     q_vec = embed([question], "RETRIEVAL_QUERY", api_key=api_key)[0]
 
+    if _use_pg():
+        q_lit = _vec_literal(q_vec)
+        with _pg_connect() as conn:
+            if not per_paper:
+                rows = conn.execute(
+                    """
+                    SELECT content, source, page, (embedding <=> %s::vector) AS distance
+                    FROM chunks
+                    WHERE workspace = %s AND source = ANY(%s)
+                    ORDER BY embedding <=> %s::vector
+                    LIMIT %s
+                    """,
+                    (q_lit, ws, allowed_sources, q_lit, min(k, matching_total)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    WITH ranked AS (
+                        SELECT
+                            content,
+                            source,
+                            page,
+                            (embedding <=> %s::vector) AS distance,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY source
+                                ORDER BY embedding <=> %s::vector
+                            ) AS rn
+                        FROM chunks
+                        WHERE workspace = %s AND source = ANY(%s)
+                    )
+                    SELECT content, source, page, distance
+                    FROM ranked
+                    WHERE rn <= %s
+                    ORDER BY distance
+                    """,
+                    (q_lit, q_lit, ws, allowed_sources, k),
+                ).fetchall()
+        return [
+            {"text": r[0], "source": r[1], "page": int(r[2]), "distance": float(r[3])}
+            for r in rows
+        ]
+
+    col = get_collection(ws)
+    where_filter = _source_where(allowed_sources) if sources is not None else None
     if not per_paper:
         kwargs = {
             "query_embeddings": [q_vec],
@@ -290,6 +453,7 @@ def _build_prompt(question, collection, k, per_paper, sources, history, api_key)
     source_list = [{"source": h["source"], "page": h["page"]} for h in ordered]
     return prompt, source_list, search_query
 
+
 def _candidate_models():
     models = [GEN_MODEL]
     if FALLBACK_MODEL and FALLBACK_MODEL not in models:
@@ -298,12 +462,15 @@ def _candidate_models():
 
 
 def _empty_workspace_msg(collection: str) -> str:
-    if get_collection(collection).count() == 0:
+    if _workspace_chunk_count(collection) == 0:
+        if _use_pg():
+            return "No indexed PDFs were found in this workspace. Upload one or more PDFs above to get started."
         return (
             "No indexed PDFs were found in this workspace. "
             "If the free server slept after 15 minutes of inactivity, refresh the page and re-upload your PDFs."
         )
     return "No relevant excerpts were found in the selected PDFs."
+
 
 def answer(question, collection="docs", k=4, per_paper=True, sources=None, history=None, api_key=None):
     prompt, source_list, search_query = _build_prompt(
@@ -329,7 +496,7 @@ def answer(question, collection="docs", k=4, per_paper=True, sources=None, histo
 
 
 def answer_stream(question, collection="docs", k=4, per_paper=True, sources=None, history=None, api_key=None):
-    """Yield structured events with automatic retry on transient 503/429 errors."""
+    """Yield structured events with retry on transient 503/429 and empty-stream diagnostics."""
     prompt, source_list, search_query = _build_prompt(
         question, collection, k, per_paper, sources, history, api_key
     )
@@ -341,17 +508,37 @@ def answer_stream(question, collection="docs", k=4, per_paper=True, sources=None
 
     client = get_client(api_key)
     last_err = None
+    finish_reason = None
+
     for model in _candidate_models():
         for attempt in range(3):
             yielded = False
+            finish_reason = None
             try:
                 stream = client.models.generate_content_stream(model=model, contents=prompt)
                 for chunk in stream:
+                    if getattr(chunk, "candidates", None):
+                        fr = getattr(chunk.candidates[0], "finish_reason", None)
+                        if fr:
+                            finish_reason = str(fr)
                     if chunk.text:
                         yielded = True
                         yield {"type": "token", "text": chunk.text}
-                yield {"type": "done"}
-                return
+                if yielded:
+                    yield {"type": "done"}
+                    return
+                if finish_reason and any(tag in finish_reason.upper() for tag in ("RECITATION", "SAFETY", "BLOCK")):
+                    yield {
+                        "type": "token",
+                        "text": (
+                            f"Gemini blocked this response ({finish_reason}). "
+                            "Try asking it to summarize or explain the content in its own words instead of copying verbatim."
+                        ),
+                    }
+                    yield {"type": "done"}
+                    return
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
             except (errors.ClientError, errors.ServerError) as e:
                 last_err = e
                 if not yielded and getattr(e, "code", None) in (429, 503) and attempt < 2:
@@ -359,6 +546,11 @@ def answer_stream(question, collection="docs", k=4, per_paper=True, sources=None
                 else:
                     break
 
-    if getattr(last_err, "code", None) == 503:
-        raise RuntimeError("Gemini is temporarily busy (503). Please try again in a few seconds.")
-    raise last_err
+    if last_err is not None:
+        if getattr(last_err, "code", None) == 503:
+            raise RuntimeError("Gemini is temporarily busy (503). Please try again in a few seconds.")
+        raise last_err
+
+    reason_note = f" ({finish_reason})" if finish_reason else ""
+    yield {"type": "token", "text": f"Gemini returned an empty response{reason_note}. Please try asking again."}
+    yield {"type": "done"}
