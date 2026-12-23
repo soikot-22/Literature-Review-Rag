@@ -125,6 +125,9 @@
       z-index: 30;
     }
     .sidebar.collapsed { margin-left: -296px; }
+    @media (min-width: 821px) {
+      .sidebar:not(.collapsed) ~ .main-pane #sidebarOpenBtn { display: none; }
+    }
 
     .sidebar-head {
       display: flex;
