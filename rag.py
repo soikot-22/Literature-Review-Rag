@@ -348,6 +348,57 @@ def contextualize_query(question, history, api_key: str | None = None):
 
 def retrieve(question, collection="docs", k=4, per_paper=True, sources=None, api_key: str | None = None):
     ws = sanitize_collection(collection)
+    if sources is not None and len(sources) == 0:
+        return []
+
+    if _use_pg():
+        _ensure_pg_schema()
+        q_vec = embed([question], "RETRIEVAL_QUERY", api_key=api_key)[0]
+        q_lit = _vec_literal(q_vec)
+        src_filter = "AND source = ANY(%s)" if sources is not None else ""
+        with _pg_connect() as conn:
+            if not per_paper:
+                params = (q_lit, ws, sorted(sources), q_lit, k) if sources is not None else (q_lit, ws, q_lit, k)
+                rows = conn.execute(
+                    f"""
+                    SELECT content, source, page, (embedding <=> %s::vector) AS distance
+                    FROM chunks
+                    WHERE workspace = %s {src_filter}
+                    ORDER BY embedding <=> %s::vector
+                    LIMIT %s
+                    """,
+                    params,
+                ).fetchall()
+            else:
+                params = (q_lit, q_lit, ws, sorted(sources), k) if sources is not None else (q_lit, q_lit, ws, k)
+                rows = conn.execute(
+                    f"""
+                    WITH ranked AS (
+                        SELECT
+                            content,
+                            source,
+                            page,
+                            (embedding <=> %s::vector) AS distance,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY source
+                                ORDER BY embedding <=> %s::vector
+                            ) AS rn
+                        FROM chunks
+                        WHERE workspace = %s {src_filter}
+                    )
+                    SELECT content, source, page, distance
+                    FROM ranked
+                    WHERE rn <= %s
+                    ORDER BY distance
+                    """,
+                    params,
+                ).fetchall()
+        return [
+            {"text": r[0], "source": r[1], "page": int(r[2]), "distance": float(r[3])}
+            for r in rows
+        ]
+
+    # Local ChromaDB fallback (unchanged)
     source_counts = list_papers(ws)
     if not source_counts:
         return []
@@ -360,49 +411,6 @@ def retrieve(question, collection="docs", k=4, per_paper=True, sources=None, api
     allowed_sources = sorted(source_counts.keys())
     matching_total = sum(source_counts.values())
     q_vec = embed([question], "RETRIEVAL_QUERY", api_key=api_key)[0]
-
-    if _use_pg():
-        q_lit = _vec_literal(q_vec)
-        with _pg_connect() as conn:
-            if not per_paper:
-                rows = conn.execute(
-                    """
-                    SELECT content, source, page, (embedding <=> %s::vector) AS distance
-                    FROM chunks
-                    WHERE workspace = %s AND source = ANY(%s)
-                    ORDER BY embedding <=> %s::vector
-                    LIMIT %s
-                    """,
-                    (q_lit, ws, allowed_sources, q_lit, min(k, matching_total)),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    WITH ranked AS (
-                        SELECT
-                            content,
-                            source,
-                            page,
-                            (embedding <=> %s::vector) AS distance,
-                            ROW_NUMBER() OVER (
-                                PARTITION BY source
-                                ORDER BY embedding <=> %s::vector
-                            ) AS rn
-                        FROM chunks
-                        WHERE workspace = %s AND source = ANY(%s)
-                    )
-                    SELECT content, source, page, distance
-                    FROM ranked
-                    WHERE rn <= %s
-                    ORDER BY distance
-                    """,
-                    (q_lit, q_lit, ws, allowed_sources, k),
-                ).fetchall()
-        return [
-            {"text": r[0], "source": r[1], "page": int(r[2]), "distance": float(r[3])}
-            for r in rows
-        ]
-
     col = get_collection(ws)
     where_filter = _source_where(allowed_sources) if sources is not None else None
     if not per_paper:
@@ -514,8 +522,11 @@ def answer_stream(question, collection="docs", k=4, per_paper=True, sources=None
     last_err = None
     finish_reason = None
 
-    for model in _candidate_models():
-        for attempt in range(3):
+    models = _candidate_models()
+    for idx, model in enumerate(models):
+        is_last_model = idx == len(models) - 1
+        max_attempts = 2 if is_last_model else 1
+        for attempt in range(max_attempts):
             yielded = False
             finish_reason = None
             try:
@@ -541,12 +552,12 @@ def answer_stream(question, collection="docs", k=4, per_paper=True, sources=None
                     }
                     yield {"type": "done"}
                     return
-                if attempt < 2:
-                    time.sleep(2 * (attempt + 1))
+                if attempt < max_attempts - 1:
+                    time.sleep(1.5)
             except (errors.ClientError, errors.ServerError) as e:
                 last_err = e
-                if not yielded and getattr(e, "code", None) in (429, 503) and attempt < 2:
-                    time.sleep(2 * (attempt + 1))
+                if not yielded and getattr(e, "code", None) in (429, 503) and attempt < max_attempts - 1:
+                    time.sleep(1.5)
                 else:
                     break
 
